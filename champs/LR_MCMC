@@ -1,0 +1,741 @@
+import numpy as np
+import copy
+import random
+
+"""
+
+Below we will use integers to denote various tiles
+These follow the order in which they are listed in the Zinn-Justin paper
+For clarity, we list the tiles below. Our ordering will be clockwise from the left
+
+Up tiles:
+    0: -,-,-
+    1: +,+,+
+    2: 0,+,-
+    3: -,0,+
+    4: +,-,0
+    
+Down tiles:
+    0: -,-,-
+    1: +,+,+
+    2: +,-,0
+    3: 0,+,-
+    4: -,0,+
+"""
+
+class Triangle:
+    '''
+    Represents the triangle to be tiled
+    Arguments:
+        a: length of the sides
+        lamb: boundary conditions on the base (a partition lambda)
+    '''
+    def __init__(self, lamb, init='jump_unif'):
+        
+        self.a = lamb[0] + len(lamb)
+        self.tiles = {}
+        
+        # to each level we associate up and down oriented tiles
+        # we will start with an empty triangle
+        for i in range(self.a):
+            if i < self.a-1:
+                # [[up_tiles], [down_tiles]]
+                self.tiles[i] = [np.zeros(self.a-i), np.zeros(self.a-i-1)]
+            else:
+                # final row has only an up tile
+                self.tiles[i] = [[0],[0]]
+                
+        # compute the boundary conditions on the base
+        self.base = []
+        self.base += [1]*lamb[-1]
+        self.base += [-1]
+        for i in reversed(range(1,len(lamb))):
+            self.base += [1]*(lamb[i-1]-lamb[i])
+            self.base += [-1]
+        
+        if init == 'jump_unif':
+            self.jump_init()
+            if not self.valid():
+                print("Invalid jump init")
+        elif init == 'jump_right':
+            self.jump_init(alg='right')
+            if not self.valid():
+                print("Invalid jump init")
+        elif init == 'unif':
+            self.unif_random()
+        elif init == 'jump_unif_alt':
+            self.jump_init(alg='unif_alt')
+    
+    """
+    Returns the partition encoded on the left side of the tiling 
+    """
+    def left_side(self):
+        # only 0s and -1s
+        mu = []
+        val = 0
+        for r in range(len(self.base)):
+            # read the left side of the tile
+            # -1 
+            if self.tiles[r][0][0] in (0,2,3):
+                if val > 0:
+                    mu.append(val)
+            # 0
+            else:
+                val += 1
+        mu.reverse()
+        return mu
+        
+    """
+    Returns the partition encoded on the right side of the tiling
+    """
+    def right_side(self):
+        # only 0s and +1s
+        nu = []
+        val = 0
+        for r in range(len(self.base)-1,-1,-1):
+            # read the right side of the tile
+            # 0
+            if self.tiles[r][0][-1] in (0,4):
+                if val > 0:
+                    nu.append(val)
+            # +1
+            else:
+                val +=1 
+        nu.reverse()
+        return nu
+    
+    """
+    Given a row, outputs the strip of charges on that row
+    Row: integer between 0 and n-1
+            0 -- initial configuration (lambda)
+            n-1 -- charge at final tile in triangle
+    """
+    def tile_to_base(self,row):
+        if row == 0:
+            return self.base
+        base = []
+        for i in range(len(self.base)-row):
+            if self.tiles[row-1][1][i] == 0 or self.tiles[row-1][1][i] == 2:
+                base.append(-1)
+            elif self.tiles[row-1][1][i] == 1 or self.tiles[row-1][1][i] == 3:
+                base.append(1)
+            else:
+                base.append(0)
+        return base
+            
+    """
+    Finds the regions where there will be jumps in a strip of charges
+    """
+    def jumps(self, row):
+        # scan and find left and right borders of regions with jumps
+        # a jump is represented with the leftmost +1/-1 edge and
+        #       the rightmost -1
+        # we will also store the number of +1/-1 edges in the region
+        i = 0
+        jumps = []
+        base = self.tile_to_base(row)
+        
+        while(i < len(base)):
+            if base[i] in (0,-1) or i == len(base)-1:
+                i += 1
+                continue
+            # follow the +1 until find -1
+            start = i
+            while(base[i+1]==1):
+                i += 1
+                if i == len(base)-1:
+                    return jumps
+            # check jump type
+            if self.tiles[row][0][i+1] == 0:
+                direction = 'L'
+            else:
+                direction = 'R'
+            
+            if base[i+1] == 0:
+                i = i+1
+                continue
+            # follow -1 until find end
+            while(i < len(base)-1 and base[i+1] == -1):
+                i += 1
+            # strip is now start to i
+            if jumps:
+                if jumps[-1][0][1] == start-1:
+                    jumps[-1][0][1] = i
+                    jumps[-1][1] += direction
+                else:
+                    jumps.append([[start,i],direction])
+            else:
+                jumps.append([[start,i],direction])
+                
+        return jumps
+    
+    
+    """
+    Random initialization
+    Choose tiles uniformly at random
+    May not be valid
+    """
+    def unif_random(self):
+        # will enforce boundary conditions on base
+        for j in range(self.a):
+            if self.base[j] == 1:
+                self.tiles[0][0][j] = np.random.choice([1,3])
+            else:
+                self.tiles[0][0][j] = np.random.choice([0,2])
+        
+        # random assign other tiles
+        for i in range(self.a-1):
+            self.tiles[0][1][i] = np.random.choice(5)
+        
+        for i in range(1,self.a):
+            for j in range(self.a-i-1):
+                self.tiles[i][0][j] = np.random.choice(5)
+                self.tiles[i][1][j] = np.random.choice(5)
+            self.tiles[i][0][self.a-i-1] = np.random.choice(5)
+        
+    """
+    Random initlization
+    Guaranteed to produce a valid tiling
+    NOT a uniform distribution over tilings
+    Random jumps
+    """
+    def jump_init(self, alg='unif'):
+        # build rows one at a time
+        #base = self.base
+        for r in range(len(self.base)):
+            if alg == 'unif':
+                self.tiles[r] = self.jump_layer_unif(r)
+            elif alg == 'right':
+                self.tiles[r] = self.jump_layer_right(r)
+            elif alg == 'unif_alt':
+                self.jump_layer_unif_alt(r)
+                
+          
+                    
+    """
+    Creates a layer of random tiles
+    Base is the configuration of charges and blanks to build off of
+    Uniformly random tiling of the row
+    """
+    def jump_layer_unif(self, row):
+       jumps = self.jumps(row)
+       up = []
+       down = []
+       base = self.tile_to_base(row)
+       
+       # initialize tiles as if there are no jumps
+       for i in range(len(base)-1):
+           # up charge
+           if base[i] == 1:
+               # next tile is either blank or +1
+               up.append(1)
+               down.append(1)
+           # down charge
+           elif base[i] == -1:
+               # next tile is arbitrary
+               up.append(0)
+               if base[i+1] == -1:
+                   down.append(0)
+               else:
+                   down.append(4)
+           # blank charge
+           elif base[i] == 0:
+               up.append(4)
+               if base[i+1] == -1:
+                   down.append(0)
+               else:
+                   down.append(4)
+       if base[-1] == 0:
+           up.append(4)
+       elif base[-1] == 1:
+           up.append(1)
+       elif base[-1] == -1:
+           up.append(0)
+           
+       if not jumps:
+           return [up, down]
+           
+       # Randomly select jumps
+       #print(jumps)
+       for jump in jumps:
+           #print(row, jump)
+           # A strip of n +1/-1 borders can jump in n+1 ways
+           num = len(jump[1]) # number of jumps to make in this region
+           # iteratively choose the outer two jumps until all are decided
+           left = jump[0][0] # leftmost +1
+           right = jump[0][1] # rightmost -1
+           while(num > 1):
+               # 2 outcomes out of num+1 completely determine the chain
+               coin = np.random.randint(0,num+1)
+               if coin == 0:
+                   # left jumps right
+                   left += 1
+                   # completely determines the rest of the jumps
+                   while(left <= right):
+                       if base[left] == -1:
+                           up[left] = 2
+                           down[left-1] = 2
+                           if left < len(base)-1 and base[left + 1] != -1:
+                               # +1 charge finishes a jump
+                               down[left] = 1
+                       left += 1
+                   num = 0
+                           
+               elif coin == 1:
+                   # right jumps left
+                   # completely determines the rest of the jumps
+                   right -= 1
+                   while(right >= left):
+                       if base[right] == 1:
+                           up[right] = 3
+                           down[right] = 3
+                           if right > 0 and base[right-1] != 1:
+                               # -1 charge finishes a jump
+                               down[right-1] = 0
+                       right -= 1
+                   num = 0
+               else:
+                   # left jumps left and right jumps right
+                   num -= 2
+                   
+                   # -1 jumps left
+                   if left > 0:
+                       down[left-1] = 0
+                   while(base[left] == 1):
+                       up[left] = 3
+                       down[left] = 3
+                       left += 1
+                   while(base[left] == -1):
+                       left += 1
+                       
+                   # +1 jumps right
+                   if right < len(base)-1:
+                       down[right] = 1
+                   while(base[right] == -1):
+                       up[right] = 2
+                       down[right-1] = 2
+                       right -= 1
+                   while(base[right] == 1):
+                       right -= 1
+                     
+           if num == 1:
+                # flip a coin
+                if np.random.randint(0,2):
+                    # -1 jumps left
+                    if left > 0:
+                        down[left-1] = 0
+                    while(base[left] == 1):
+                        up[left] = 3
+                        down[left] = 3
+                        left += 1
+                else:
+                    if right < len(base)-1:
+                        down[right] = 1
+                    while(base[right] == -1):
+                        up[right] = 2
+                        down[right-1] = 2
+                        right -= 1
+             
+       return [up, down]
+                   
+                   
+               
+    def jump_layer_unif_alt(self,row):
+        base = self.tile_to_base(row)
+        jumps = self.jumps(row)
+        
+        #self.tiles[row] = [np.zeros(self.a-row), np.zeros(self.a-row-1)]
+        
+        # initialize tiles as if there are no jumps
+        for i in range(len(base)-1):
+            # up charge
+            if base[i] == 1:
+                # next tile is either blank or +1
+                self.tiles[row][0][i] = 1
+                self.tiles[row][1][i] = 1
+            # down charge
+            elif base[i] == -1:
+                # next tile is arbitrary
+                self.tiles[row][0][i] = 0
+                if base[i+1] == -1:
+                    self.tiles[row][1][i] = 0
+                else:
+                    self.tiles[row][1][i] = 4
+            # blank charge
+            elif base[i] == 0:
+                self.tiles[row][0][i] = 4
+                if base[i+1] == -1:
+                    self.tiles[row][1][i] = 0
+                else:
+                    self.tiles[row][1][i] = 4
+                    
+        if base[-1] == 0:
+            self.tiles[row][1][-1] = 4
+        elif base[-1] == 1:
+            self.tiles[row][1][-1] = 1
+        elif base[-1] == -1:
+            self.tiles[row][1][-1] = 0
+            
+        if not jumps:
+            return
+        
+        for jump in jumps:
+            num = len(jump[1])
+            left = jump[0][0]
+            right = jump[0][1]
+            valid_jumps = self.jump_strings(num)
+            #valid_jumps.remove(jumps[ind][1])
+            string = random.choice(valid_jumps)
+    
+            while(len(string) > 0):
+                # start from +1 charges
+                if string[0] == 'L':
+                    if left > 0:
+                        self.tiles[row][1][left-1] = 0
+                    while(base[left] == 1):
+                        self.tiles[row][0][left] = 3
+                        self.tiles[row][1][left] = 3
+                        left += 1
+                    string = string[1:]
+                    if left < len(base)-1:
+                        while(base[left] == -1):
+                            left += 1
+                elif string[0] == 'R':
+                    while(base[left] == 1):
+                        left += 1
+                    while(base[left] == -1):
+                        self.tiles[row][0][left] = 2
+                        self.tiles[row][1][left-1] = 2
+                        left += 1
+                        if left > len(base)-1:
+                            break
+                    if left < len(base):
+                        self.tiles[row][1][left-1] = 1
+                    string = string[1:]
+                else:
+                    print("ERROR")
+                    return
+        
+
+    """
+    Creates a layer of random tiles
+    Base is the configuration of charges and blanks to build off of
+    Moves to the right (jumping right is more common then)
+    """
+    def jump_layer_right(self, row):
+        base = self.tile_to_base(row)
+        # single charge
+        if len(base) == 1:
+            if base[0] == 0:
+                return [[4],[4]]
+            if base[0] == 1:
+                return [[1],[0]]
+            elif base[0] == -1:
+                return [[0],[0]]
+            
+        up = []
+        down = []
+        i = 0
+        while(i < len(base)-1):
+            # jumps only occur if current is +1 and next is -1
+            # otherwise, all tiles are deterministic
+            if base[i] == 1 and base[i+1] == -1:  
+                # jumping
+                if np.random.randint(0,2):
+                    # jump -1 to the left
+                    
+                    # first check if there is an open spot
+                    j = i-1
+                    jumping = True
+                    while(j > -1 and base[j] == 1):
+                        j-=1
+                    if j > -1:
+                        if down[j] == 1:
+                            jumping = False
+                    if jumping:
+                        up.append(3)
+                        down.append(3)
+                        # jump backwards
+                        for j in range(i-1,-1,-1):
+                            if base[j] == 1:
+                                up[j] = 3
+                                down[j] = 3
+                            else:
+                                down[j] = 0
+                                break
+                        i += 1
+                    else:
+                        # jump +1 to the right
+                        up.append(1)
+                        down.append(2)
+                        i += 1
+                        while(i < len(base)-1):
+                            if base[i+1] == -1:
+                                up.append(2)
+                                down.append(2)
+                                i += 1
+                            else:
+                                up.append(2)
+                                down.append(1)
+                                i += 1
+                                break
+                        # check if we can complete the row by finising the jump
+                        if i == len(base) - 1 and base[i] == -1:
+                            up.append(2)
+                            i += 1
+                        
+                else:
+                    # jump +1 to the right
+                    up.append(1)
+                    down.append(2)
+                    i += 1
+                    while(i < len(base)-1):
+                        if base[i+1] == -1:
+                            up.append(2)
+                            down.append(2)
+                            i += 1
+                        else:
+                            up.append(2)
+                            down.append(1)
+                            i += 1
+                            break
+                    # check if we can complete the row by finising the jump
+                    if i == len(base) - 1 and base[i] == -1:
+                        up.append(2)
+                        i += 1
+            else:
+                # up charge
+                if base[i] == 1:
+                    # next tile is either blank or +1
+                    up.append(1)
+                    down.append(1)
+                # down charge
+                elif base[i] == -1:
+                    # next tile is arbitrary
+                    up.append(0)
+                    if base[i+1] == -1:
+                        down.append(0)
+                    else:
+                        down.append(4)
+                # blank charge
+                elif base[i] == 0:
+                    up.append(4)
+                    if base[i+1] == -1:
+                        down.append(0)
+                    else:
+                        down.append(4)
+                i += 1
+        # complete the row
+        if i  == len(base)-1:
+            if base[i] == 0:
+                up.append(4)
+            elif base[i] == 1:
+                up.append(1)
+            elif base[i] == -1:
+                up.append(0)
+        
+        
+        return [up, down]
+    
+    """
+    Checks if the internal state is valid
+    """
+    def valid(self):
+        # first check that the base tiles match the boundary conditions
+        for i in range(len(self.tiles[0][0])):
+            tile = self.tiles[0][0][i]
+            if (tile == 0 or tile == 2) and self.base[i] == 1:
+                return False
+            elif (tile == 1 or tile == 3) and self.base[i] == -1:
+                return False
+            elif tile == 4:
+                return False
+            
+        # check agreement within a level
+        # final level is a single tile and does not have neighbors to check
+        for i in range(self.a-1):
+            # there are a-i up tiles and a-i-1 down tiles in row i
+            for j in range(self.a-i-1):
+                # check up tile and down to the right
+                if not Triangle.valid_horz(self.tiles[i][0][j], self.tiles[i][1][j]):
+                    print(i,j,"horz")
+                    return False
+                # check up tile and down tile to the left
+                if not Triangle.valid_horz(self.tiles[i][0][j+1], self.tiles[i][1][j], False):
+                    print(i,j,"vert")
+                    return False
+            # up tile to the right of last down tile
+            if not Triangle.valid_horz(self.tiles[i][0][self.a-i-1], self.tiles[i][1][self.a-i-2], False):
+                print(i,"last")
+                return False
+        
+        # check agreement between levels
+        # down tile in lower level and up tile in higher level
+        for i in range(self.a-1):
+            # a-i-1 down tiles in row i
+            for j in range(self.a-i-1):
+                if not Triangle.valid_vert(self.tiles[i+1][0][j], self.tiles[i][1][j]):
+                    #print(i,j,"vert")
+                    return False
+        
+        return True
+                
+    """
+    Validity of tiles next to each other
+    Arguments:
+        up: up-facing tile
+        down: down-facing tile
+        left: True if up is to the left of down
+    """
+    def valid_horz(up, down, left=True):
+        if left == True:
+            if up == 0 or up == 4:
+                if down == 0 or down == 4:
+                    return True
+            elif up == 1 or up == 2:
+                if down == 1 or down == 2:
+                    return True
+            elif up == 3 and down == 3:
+                    return True
+        else:
+            if up ==0 or up == 3:
+                if down == 0 or down == 3:
+                    return True
+            elif down == 1 or down == 4:
+                if up == 1 or up == 4:
+                    return True
+            elif up == 2 and down == 2:
+                return True
+        return False
+    
+    """
+    Validity of tiles on top of each other
+    Arguments:
+        up: up-facing tile
+        down: down-facing tile
+    
+    """
+    def valid_vert(up,down):
+        if up == 0 or up == 2:
+            if down == 0 or down == 2:
+                return True
+        elif up == 1 or up == 3:
+            if down == 1 or down == 3:
+                return True
+        elif up == 4 and down == 4:
+            return True
+        
+        return False
+    
+    """
+    """
+    def jump_strings(self, num):
+        if num == 1:
+            return ['L', 'R']
+        elif num == 2:
+            return ['LL', 'RR', 'LR']
+        else:
+            return ['L'+string+'R' for string in self.jump_strings(num-2)] + ['L'*num, 'R'*num]
+        
+    def perturb_row(self):
+        for r in range(np.random.randint(0,len(self.base)),len(self.base)):
+            self.tiles[r] = self.jump_layer_unif(r)
+    
+    """
+    Chooses a jump at random and resamples it
+    Assumes that there is at least one jump
+        (Otherwise there is only a single valid tiling)
+    """
+    def perturb(self):
+        # sample a row uniformly at random
+        jumps = []    
+        row = np.random.randint(0,len(self.base))
+        jumps = self.jumps(row)
+        if jumps == []:
+            return
+            
+        base = self.tile_to_base(row)
+        # choose a jump at random
+        ind = np.random.randint(0,len(jumps))
+        # recompute the jump
+        num = len(jumps[ind][1])
+        left = jumps[ind][0][0]
+        right = jumps[ind][0][1]
+        
+        # reset the jump region
+        for i in range(left,right+1):
+            # up charge
+            if base[i] == 1:
+                # next tile is either blank or +1
+                self.tiles[row][0][i] = 1
+                if i < len(base)-1:
+                    self.tiles[row][1][i] = 1
+            # down charge
+            elif base[i] == -1:
+                # next tile is arbitrary
+                self.tiles[row][0][i] = 0
+                if i < len(base)-1:
+                    if base[i+1] == -1:
+                        self.tiles[row][1][i] = 0
+                    else:
+                        self.tiles[row][1][i] = 4
+        # reset down tiles before region
+        if left > 0:
+            self.tiles[row][1][left-1] = 4
+            
+            
+        valid_jumps = self.jump_strings(num)
+        #valid_jumps.remove(jumps[ind][1])
+        string = random.choice(valid_jumps)
+
+        while(len(string) > 0):
+            # start from +1 charges
+            if string[0] == 'L':
+                if left > 0:
+                    self.tiles[row][1][left-1] = 0
+                while(base[left] == 1):
+                    self.tiles[row][0][left] = 3
+                    self.tiles[row][1][left] = 3
+                    left += 1
+                string = string[1:]
+                if left < len(base)-1:
+                    while(base[left] == -1):
+                        left += 1
+            elif string[0] == 'R':
+                while(base[left] == 1):
+                    left += 1
+                while(base[left] == -1):
+                    self.tiles[row][0][left] = 2
+                    self.tiles[row][1][left-1] = 2
+                    left += 1
+                    if left > len(base)-1:
+                        break
+                if left < len(base):
+                    self.tiles[row][1][left-1] = 1
+                string = string[1:]
+            else:
+                print("ERROR")
+                return
+        
+        
+        # recompute higher rows
+        for r in range(row+1,len(self.base)):
+            self.tiles[r] = self.jump_layer_unif(r)
+            
+    
+prob = {}
+its = 100000
+pert = 0
+for _ in range(its):
+    tmp = Triangle([3,2,2],init='jump_unif')
+    for __ in range(pert):
+        if not tmp.valid():
+            print("NOT VALID")
+            break
+        tmp.perturb_row()
+    if not tmp.valid():
+        print("NOT VALID")
+        break
+    mu = tmp.left_side()
+    nu = tmp.right_side()
+    prob[(tuple(mu), tuple(nu))] = prob.get((tuple(mu), tuple(nu)),0) + 1/its
